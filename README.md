@@ -5,8 +5,22 @@ Turn an [M5Stack StickS3](https://shop.m5stack.com/products/m5sticks3-esp32s3-mi
 devices. No phone, no cloud, no voice assistant — the puck learns each remote's buttons on-device
 and replays them from a simple button UI.
 
-This repository is the **implementation plan and UI specification**. Firmware (ESPHome) follows the
-plan; the hardware is already proven for IR by M5's own `m5sticks3 ir_nec` example.
+This repository is the **implementation plan and UI specification**, plus a **buildable PlatformIO /
+Arduino firmware** (`src/main.cpp`) that implements the learning and sending flow. The hardware is
+already proven for IR by M5's own `m5sticks3 ir_nec` example.
+
+## Build (PlatformIO)
+
+The firmware lives in `src/main.cpp` (Arduino framework + `M5Unified` + `IRremoteESP8266`).
+
+```bash
+pio run -e m5stack-sticks3                 # compile
+pio run -e m5stack-sticks3 -t upload       # flash over USB
+```
+
+In **VS Code**: install the PlatformIO IDE extension → open this folder → select the
+`m5stack-sticks3` environment → **Build** / **Upload** from the taskbar. The ESP32-S3 toolchain and
+the two libraries are fetched automatically on the first build.
 
 ---
 
@@ -38,15 +52,14 @@ plan; the hardware is already proven for IR by M5's own `m5sticks3 ir_nec` examp
 
 ## 3. Architecture
 
-ESPHome firmware, three cooperating subsystems:
+Arduino (PlatformIO) firmware, three cooperating subsystems:
 
-1. **`remote_receiver`** (GPIO 42) — dumps raw timings and decodes standard protocols
-   (NEC, Sony, RC5, RC6, Samsung, Panasonic, JVC) during training.
-2. **`remote_transmitter`** (GPIO 46) — replays stored codes at 38 kHz.
-3. **UI state machine + `display`** (ST7789P3) — drives the screens below from the two buttons.
+1. **IR receiver** (`IRrecv`, GPIO 42) — decodes standard protocols (NEC, Sony, RC5, RC6, Samsung,
+   Panasonic, JVC) and captures raw timings during training.
+2. **IR transmitter** (`IRsend`, GPIO 46) — replays stored codes at 38 kHz.
+3. **UI state machine + display** (ST7789P3) — drives the screens below from the two buttons.
 
-Code storage: **NVS via the `preferences` component**, one key per learned button (see §5).
-If capacity is exceeded, fall back to a LittleFS JSON blob behind a small custom component.
+Code storage: **NVS via the `Preferences` library**, one key per learned button (see §5).
 
 ```text
         ┌──────────────────────────────────────────────┐
@@ -207,82 +220,34 @@ IDLE → TRAIN_SELECT_SLOT → TRAIN_SELECT_BUTTON → TRAIN_WAIT
 USE  → REMOTE_SELECT → BUTTON_LIST → SEND → (toast) → BUTTON_LIST
 ```
 
-- Capture via `remote_receiver` `on_<protocol>` / `on_raw`; store the first stable decode.
+- Capture via `IRrecv.decode()` — store the decoded protocol/value/bits, or the raw timings when
+  the protocol is unknown.
 - Debounce duplicate frames: accept a code only if it differs from the previous capture by more
   than the protocol's repeat gap, or the user re-presses.
 - `M5.Speaker.end()` equivalent is unnecessary here (no speaker in this firmware).
 
-## 8. ESPHome skeleton (reference, not yet compile-tested)
+## 8. Source structure
 
-```yaml
-esphome:
-  name: sticks3-remote
-  friendly_name: StickS3 Remote
-
-esp32:
-  board: esp32-s3-devkitc-1
-  framework:
-    type: esp-idf
-
-remote_receiver:
-  pin: 42
-  dump:
-    - nec
-    - sony
-    - rc5
-    - rc6
-    - samsung
-    - jvc
-    - panasonic
-    - raw
-  tolerance: 30%
-
-remote_transmitter:
-  pin: 46
-  carrier_duty_percent: 50%
-  carrier_frequency: 38kHz
-
-spi:
-  clk_pin: 40
-  mosi_pin: 39
-
-display:
-  - platform: st7789v
-    model: ST7789V
-    cs_pin: 41
-    dc_pin: 45
-    reset_pin: 21
-    backlight_pin: 38
-    dimensions: 135x240
-
-binary_sensor:
-  - platform: gpio
-    pin: 37
-    id: btn_a
-    filters: [debounce: 0.05s]
-  - platform: gpio
-    pin: 39
-    id: btn_b
-    filters: [debounce: 0.05s]
-
-preferences:
-  flash_write_interval: 1s
+```
+src/main.cpp     — firmware: IR capture/send, NVS storage, two-button UI state machine
+platformio.ini   — PlatformIO build config (m5stack-sticks3, Arduino, M5Unified + IRremoteESP8266)
 ```
 
-> The `display` and button pins are from the M5 KB and **must be reconciled** (§2) before the first
-> flash. A working firmware will add the UI state machine (a `script` + `globals` + `lambda` drawing
-> the screens above, or the `lvgl` component for richer layouts).
+- `M5Unified` drives the display and buttons; `IRremoteESP8266` does IR RX on GPIO 42 and TX on
+  GPIO 46 (decoded protocols plus raw-timing fallback).
+- Codes persist in NVS (`Preferences`, namespace `irremote`), one key per learned button.
+- The display/button pins are from the M5 KB and **must be reconciled** (§2) before the first flash.
 
 ## 9. Build & flash
 
 ```bash
-esptool.py --port /dev/ttyUSB0 --chip esp32s3 erase_flash
-esphome run sticks3-remote.yaml
+pio run -e m5stack-sticks3 -t upload    # compile + flash over USB
+pio run -e m5stack-sticks3 -t monitor   # serial console
 ```
 
 - Console is USB-Serial-JTAG (the StickS3 has no UART bridge chip).
-- After a host-side software reset the board can land in download mode — `esptool.py --after
-  watchdog_reset read_mac` or a hardware RST clears it.
+- After a host-side software reset the board can land in download mode — `pio run -t upload` usually
+  recovers; otherwise `esptool.py --after watchdog_reset read_mac` or a hardware RST clears it.
 
 ## 10. Milestones
 
