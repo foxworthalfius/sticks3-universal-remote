@@ -1,0 +1,8 @@
+# ESPHome
+.pio/
+esphome/.esphome/
+build/
+secrets.yaml
+*.bin
+*.elf
+*.log
